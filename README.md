@@ -22,7 +22,8 @@ This is **not** a universal specification. It is a record of what was directly o
 - **Verified:** the save location described in this document belongs to that non-Steam release. It is not the retail/Steam location.
 - **Unverified:** the exact save path used by legitimate Steam or storefront copies. Retail paths are different, but they were not examined here.
 - **Verified:** the trainer used was the **WeMod** build from **October 2019**, paired with this 1911 build. In that pairing it ran correctly.
-- **Inferred:** the trainer and the game build must be treated as a matched pair. A mismatched build causes features to fail; the exact compatibility boundary was not mapped.
+- **Verified (observed):** a mismatched game build caused trainer features to fail.
+- **Inferred:** the trainer depends on code or memory layout specific to the matched build; the exact compatibility boundary was not mapped.
 - **Unverified:** whether the layouts, offsets, and behaviors in this document apply to any build other than the 1911 release.
 
 All numbers, offsets, and structures below are tied to this tested environment.
@@ -88,7 +89,7 @@ file size = 48 + value stored at offset 0x28
   - MD5
 
 - **Verified:** the value is **not referenced by any other save file** in the directory.
-- **Verified:** whole-file, byte-for-byte copies do **not** require recomputing this value. The game did not reject a copied file because of a stale header value.
+- **Verified:** whole-file, byte-for-byte copies do **not** require recomputing this value. A copied file with the unchanged header value was not rejected.
 - **Inferred:** the field may be a proprietary hash, identifier, or integrity value.
 - **Unverified:** its actual algorithm or meaning.
 
@@ -176,7 +177,7 @@ This section is deliberately separate because the findings are build-specific.
 | Aspect | 1911 non-Steam release (tested) | Retail / Steam |
 | --- | --- | --- |
 | Save root | `%APPDATA%\.1911\<GUID>\justcause4` (observed) | Different; **not tested** |
-| GUID | Varies by machine; locate via `save_slot_data` | **Unknown** |
+| GUID | May vary by machine; locate via `save_slot_data` | **Unknown** |
 | Save layout in this document | Verified on this build | **Unverified** |
 | WeMod October 2019 trainer | Worked | **Unverified** |
 | CE anti-debug behavior | Observed | **Unverified** |
