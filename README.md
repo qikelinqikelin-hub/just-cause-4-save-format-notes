@@ -183,7 +183,7 @@ This section is deliberately separate because the findings are build-specific.
 | CE anti-debug behavior | Observed | **Unverified** |
 | Vehicle health offsets | Observed on this build | **Unverified** |
 
-- **Verified:** the save path is not a fixed literal because the GUID can vary.
+- **Verified:** the save path is not a fixed literal; the GUID can vary.
 - **Verified:** the tested path is not the retail path.
 - **Unverified:** every retail-specific path, layout, and offset.
 
@@ -287,7 +287,7 @@ These remain unverified:
 | 2 | Retail/Steam save paths differ | Verified (scope), exact path unverified |
 | 3 | Saves are not in `Documents` or Steam `userdata` | Verified |
 | 4 | Observed path is `%APPDATA%\.1911\<GUID>\justcause4` | Verified |
-| 5 | `<GUID>` varies and must not be hard-coded | Verified |
+| 5 | `<GUID>` may vary and must not be hard-coded | Verified |
 | 6 | Locate the save via the folder containing `save_slot_data` | Verified |
 | 7 | Header is 48 bytes; payload follows | Verified |
 | 8 | Value at `0x28` equals `file size - 48` | Verified |
