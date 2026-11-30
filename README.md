@@ -2,239 +2,326 @@
 
 Field notes from hands-on reverse engineering of **Just Cause 4** save files on the **1911 build**. The goal was to understand how the game stores progression and unlock data, which parts can be transplanted between saves, and where the approach breaks down.
 
-This document records **conclusions, file structure, and a reproducible method**. It deliberately avoids long command listings and step-by-step tool tutorials.
+This is **not** a universal specification. It is a record of what was directly observed, what was inferred from those observations, and what remains unverified. Every substantive claim below is tagged so the evidence level is explicit.
 
-> **Scope and safety**
-> - Single-player, offline use only.
-> - **Test subject:** the **1911 non-Steam release** (a pirated/cracked build). This is not a retail copy. Legitimate Steam or storefront versions use different save paths and were not tested here.
-> - These notes apply to this specific build. Other builds may use different layouts, offsets, or anti-cheat behavior.
-> - Always back up the entire save directory before modifying anything. Save files can be reset by the game when it considers them invalid.
+## Evidence labels
+
+| Label | Meaning |
+| --- | --- |
+| **Verified** | Directly observed or reproduced in testing on this build. |
+| **Inferred** | The best explanation consistent with the observations, but not proven. |
+| **Unverified** | Not tested, not confirmed, or outside the scope of this research. |
+
+> **Safety:** single-player, offline use only. Back up the entire save directory before modifying anything. The game can reset saves it considers invalid.
 
 ---
 
-## 1. Where the save files actually live
+## 1. Test environment and version scope
 
-The 1911 non-Steam release does **not** store saves in the usual places:
+- **Verified:** the test subject is the **1911 non-Steam release**, a pirated/cracked build. It is not a retail copy.
+- **Verified:** the save location described in this document belongs to that non-Steam release. It is not the retail/Steam location.
+- **Unverified:** the exact save path used by legitimate Steam or storefront copies. Retail paths are different, but they were not examined here.
+- **Verified:** the trainer used was the **WeMod** build from **October 2019**, paired with this 1911 build. In that pairing it ran correctly.
+- **Inferred:** the trainer and the game build must be treated as a matched pair. A mismatched build causes features to fail; the exact compatibility boundary was not mapped.
+- **Unverified:** whether the layouts, offsets, and behaviors in this document apply to any build other than the 1911 release.
 
-- Not in `Documents`
-- Not in Steam `userdata`
+All numbers, offsets, and structures below are tied to this tested environment.
 
-The observed pattern is:
+---
+
+## 2. Save file location and how to find it
+
+The 1911 non-Steam release does **not** use the usual save locations:
+
+- **Verified:** saves are not in `Documents`.
+- **Verified:** saves are not in Steam `userdata`.
+- **Verified:** the observed path is:
 
 ```text
 %APPDATA%\.1911\<GUID>\justcause4
 ```
 
-**This path is not fixed.** `<GUID>` can differ from machine to machine, so the example above must not be hard-coded.
+**The path is not fixed.**
 
-To locate the save reliably, search under `%APPDATA%` for the folder containing **`save_slot_data`** and use the corresponding `justcause4` save directory. The `justcause4` folder is the one that holds the save files used by this build.
+- **Verified:** the `<GUID>` segment is not a constant. It can differ between machines, so the example above must not be hard-coded.
+- **Verified:** the reliable way to locate the save data is to search under `%APPDATA%` for the folder containing **`save_slot_data`**, then use the corresponding `justcause4` save directory.
+- **Unverified:** whether every installation uses exactly the same directory nesting above `save_slot_data`.
 
-Retail installations use a different save location and are outside the scope of these notes.
+Practical locator:
+
+1. Search `%APPDATA%` for `save_slot_data`.
+2. Treat the enclosing save directory as the target.
+3. Confirm the expected `justcause4` save files are present before editing anything.
 
 ---
 
-## 2. Generic save file layout
+## 3. Generic save file layout
 
-Every save file observed has the same basic container structure:
+**Verified:** every save file examined shares the same basic container structure.
 
 | Region | Size | Description |
 | --- | --- | --- |
-| Header | 48 bytes (`0x30`) | File metadata |
+| Header | **48 bytes** (`0x30`) | File metadata |
 | Payload | variable | Actual save data |
-| Length field | at offset `0x28` | Equals the payload length, i.e. `file size - 48` |
+| Length value | at offset **`0x28`** | Equals the payload length: `file size - 48` |
 
-So the total file size is always:
+So, for the files examined:
 
 ```text
 file size = 48 + value stored at offset 0x28
 ```
 
-The length field is a reliable sanity check for the header/payload split and makes truncation detectable.
+- **Verified:** the value at `0x28` equals the payload length.
+- **Unverified:** the width/encoding of the length value at `0x28` (only its value and offset were established).
+- **Verified:** the length value is a useful sanity check for the header/payload split and makes truncation detectable.
 
-### The first 4 bytes of the header are not a standard checksum
+### 3.1 The first 4 bytes of the header
 
-The first 4 bytes of the header were tested against common checksum/hash algorithms:
+- **Verified:** the first 4 bytes do **not** match any of the following algorithms:
 
-- CRC32
-- CRC32C
-- Adler32
-- FNV family
-- xxHash
-- MurmurHash
-- MD5
+  - CRC32
+  - CRC32C
+  - Adler32
+  - FNV family
+  - xxHash
+  - MurmurHash
+  - MD5
 
-None of them matched. The value is also **not referenced by any other save file** in the directory.
-
-Practical consequence: **whole-file copies do not require recomputing this value.** Copying a save file byte-for-byte works; the game does not reject it because of a stale header value. The field may still be some proprietary hash or identifier, but it is not a standard checksum and does not need to be regenerated for file-level transplants.
+- **Verified:** the value is **not referenced by any other save file** in the directory.
+- **Verified:** whole-file, byte-for-byte copies do **not** require recomputing this value. The game did not reject a copied file because of a stale header value.
+- **Inferred:** the field may be a proprietary hash, identifier, or integrity value.
+- **Unverified:** its actual algorithm or meaning.
 
 ---
 
-## 3. Save components and what they actually control
+## 4. Save components and what they control
 
-The payload is split into several logical sections. Their roles are not obvious from their names, and several of them are **not** unlock tables.
+The payload is split into several logical sections. Their names are misleading: several of them are **not** unlock tables.
 
-### `binarystates` — world object state records
+### 4.1 `binarystates` — world object state records
 
-- Fixed record size: **13 bytes**
-- Record layout:
+- **Verified:** fixed record size is **13 bytes**.
+- **Verified:** record layout:
+
   - `u32` key
   - `u32` (role not identified)
   - `bool` flag
   - `u32` tag
-- Purpose: per-object world state, **not** a global unlock table.
-- Appending new records does **not** unlock anything. The game discards the appended data and can reset the whole file.
 
-### `retooler_data` — current grappler configuration
+- **Verified:** this is per-object world state, **not** a global unlock table.
+- **Verified:** appending new records does **not** unlock content. The game discards the appended data and can reset the whole file.
+- **Unverified:** the meaning of the second `u32` and the `tag` field.
+- **Inferred:** the 13-byte size is fully explained by the four fields above (`4 + 4 + 1 + 4`).
 
-- Stores the **currently equipped grappler mod configuration**.
-- Copying it from another save does **not** unlock the grappler mods; it only changes the active configuration.
+### 4.2 `retooler_data` — current grappler configuration
 
-### `supply_data` — supply drop state
+- **Verified:** it reflects the **currently equipped grappler mod configuration**.
+- **Verified:** copying it from another save alone does **not** unlock grappler mods; it only changes the active configuration.
 
-- Stores supply drop status.
-- Copying it alone does **not** unlock supply drops.
+### 4.3 `supply_data` — supply drop state
 
-### `collectibles` — collectible state table
+- **Verified:** it reflects supply drop status.
+- **Verified:** copying it alone does **not** unlock supply drops.
 
-- **604 entries**, each **12 bytes**.
-- Each entry:
-  - First 6 bytes: state
-  - Last 6 bytes: collectible ID
-- Because state and ID are separate, collectible flags can be changed **without replacing IDs**. This keeps the original IDs while altering completion state.
+### 4.4 `collectibles` — collectible state table
 
-### `discovery` — map discovery and unlock dependency
+- **Verified:** **604 entries**, each **12 bytes**.
+- **Verified:** each entry is split as:
 
-- Layout:
-  - 70-byte header
+  - first **6 bytes**: state
+  - last **6 bytes**: collectible ID
+
+- **Verified:** state can be changed while preserving the original ID. Changing state bytes alone did not require replacing the ID.
+- **Unverified:** whether every possible state value is accepted by the game; only the tested state edits were confirmed.
+
+### 4.5 `discovery` — map discovery and unlock dependency
+
+- **Verified:** layout:
+
+  - **70-byte** header
   - `uint64` count
-  - Array of 4-byte location IDs (`count` entries)
-- Vehicle and weapon unlocks **depend on this section**.
-- Replacing the whole section with another player's data **deletes the player's own discovered locations**, which causes map and model errors.
-- Manually appending location IDs is rejected by the game as invalid.
+  - array of **4-byte** location IDs (`count` entries)
 
-This is the key blocker for a clean "unlock everything" save merge.
+- **Verified:** vehicle and weapon unlocks **depend on this section**.
+- **Verified:** replacing the whole section with another save's data **deletes the player's own discovered locations**, producing map and model errors.
+- **Verified:** manually appending location IDs is rejected by the game as invalid.
+- **Inferred:** the game validates location IDs against internal/state data rather than accepting arbitrary entries.
+- **Unverified:** the exact validation rule, and whether a valid merged ID set can be constructed.
 
----
-
-## 4. What can and cannot be preserved
-
-### Working: grappler unlock while keeping player progress
-
-The grappler-related unlock can be applied while preserving the player's own progression. This is the safe, usable result of the research.
-
-### Not working: vehicle/weapon unlocks together with map progress
-
-Vehicle and weapon unlocks are tied to `discovery`. Under the current method:
-
-- Replacing `discovery` unlocks vehicles/weapons but destroys the player's map progress and causes visual/model errors.
-- Keeping the player's `discovery` preserves the map but does not grant the missing vehicle/weapon unlocks.
-- Manually merging or appending location IDs is rejected.
-
-**Conclusion:** with the methods tested, vehicle/weapon unlocks and the player's own map progress **cannot both be obtained at the same time**. A proper solution would require understanding the validation logic behind `discovery`, not just editing the ID array.
+This section is the main blocker for a clean "unlock everything" merge.
 
 ---
 
-## 5. Trainer compatibility (WeMod)
+## 5. What can and cannot be preserved
 
-The trainer used during this research is the **WeMod** build from **October 2019**, intended for the corresponding 2019 game version.
+### 5.1 Working: grappler unlock with player progress preserved
 
-- It runs perfectly only against the matching game version (the **1911 build** used here).
-- With a mismatched game build, features fail to work correctly.
-- Treat the trainer version and the game build as a matched pair; do not assume a newer or older WeMod build will behave the same.
+- **Verified:** the grappler-related unlock can be applied while keeping the player's own progression.
+- This is the usable, non-destructive result of the research.
 
----
+### 5.2 Not working: vehicle/weapon unlocks plus map progress
 
-## 6. Cheat Engine behavior and anti-debugging
+- **Verified:** replacing `discovery` unlocks vehicles/weapons but destroys the player's map progress and causes visual/model errors.
+- **Verified:** keeping the player's `discovery` preserves the map but does not grant the missing vehicle/weapon unlocks.
+- **Verified:** manually merging or appending location IDs is rejected.
 
-Cheat Engine (CE) is not a drop-in tool for this build:
-
-- Attaching CE triggers the game's **anti-debugging** behavior.
-- After CE attaches, the vehicle health code is **rewritten in memory** — the byte sequence changes from `4D` to `0F`.
-- The relevant signature only exists **while the player is inside a vehicle**. Scanning on foot will not find it.
-
-This makes static signatures and naive AOB scans unreliable unless the scan is performed in the correct game state and after accounting for the rewrite.
+**Conclusion (scope-limited):** under the methods tested, vehicle/weapon unlocks and the player's own map progress **cannot both be obtained at the same time**. This is a limitation of the current method, not a proof that no method exists.
 
 ---
 
-## 7. Vehicle health structure (partial result)
+## 6. Version and path differences
+
+This section is deliberately separate because the findings are build-specific.
+
+| Aspect | 1911 non-Steam release (tested) | Retail / Steam |
+| --- | --- | --- |
+| Save root | `%APPDATA%\.1911\<GUID>\justcause4` (observed) | Different; **not tested** |
+| GUID | Varies by machine; locate via `save_slot_data` | **Unknown** |
+| Save layout in this document | Verified on this build | **Unverified** |
+| WeMod October 2019 trainer | Worked | **Unverified** |
+| CE anti-debug behavior | Observed | **Unverified** |
+| Vehicle health offsets | Observed on this build | **Unverified** |
+
+- **Verified:** the save path is not a fixed literal because the GUID can vary.
+- **Verified:** the tested path is not the retail path.
+- **Unverified:** every retail-specific path, layout, and offset.
+
+Do not carry the offsets or section behavior in this document over to another release without re-testing.
+
+---
+
+## 7. WeMod trainer compatibility
+
+- **Verified:** the trainer in use was the **WeMod** build from **October 2019**.
+- **Verified:** it ran correctly against the matching 2019 game version used here (the **1911 build**).
+- **Verified (observed):** with a mismatched game build, features fail to work correctly.
+- **Inferred:** the trainer depends on code or memory layout specific to the matching build.
+- **Unverified:** which exact game builds are compatible, and whether any newer WeMod build behaves the same.
+
+Treat the trainer version and game build as a matched pair.
+
+---
+
+## 8. Cheat Engine behavior and anti-debugging
+
+- **Verified:** attaching Cheat Engine (CE) triggers the game's **anti-debugging** behavior.
+- **Verified:** after CE attaches, the vehicle health code is rewritten in memory: the byte sequence changes from `4D` to `0F`.
+- **Verified:** the relevant signature exists only **while the player is inside a vehicle**. Scanning on foot does not find it.
+- **Inferred:** the `4D` → `0F` rewrite is part of the anti-debug/anti-tamper response.
+- **Unverified:** whether other code regions are rewritten, and the exact detection mechanism.
+
+Consequence: static signatures and naive AOB scans are unreliable unless performed in the correct game state and after accounting for the rewrite.
+
+---
+
+## 9. Vehicle health structure (partial result)
 
 What was established:
 
-- Vehicle health is a **16-bit word**.
-- It is located at **vehicle object + `0x3AC`**.
-- Maximum health is at **vehicle object + `0x3AA`**.
-- The address changes with the vehicle; no stable static pointer was found.
+- **Verified:** vehicle health is a **16-bit word**.
+- **Verified:** it is located at **vehicle object + `0x3AC`**.
+- **Verified:** maximum health is at **vehicle object + `0x3AA`**.
+- **Verified:** the address changes with the vehicle.
+- **Unverified:** a stable static pointer to the vehicle object; none was found.
+- **Unverified:** whether `+0x3AC` / `+0x3AA` remain valid for every vehicle type and every build.
+- **Inferred:** "vehicle object" is a dynamic in-memory object whose base address changes per vehicle.
 
-What was **not** achieved:
-
-- A reliable static pointer path to the vehicle object.
-- A version-independent way to locate the health field without already knowing the vehicle object address.
-
-So the offset is known, but not yet usable as a general-purpose, vehicle-independent write.
+So the offsets are known for the tested case, but they are not yet usable as a vehicle-independent write.
 
 ---
 
-## 8. Reproducible method
+## 10. Reproducible method
 
-A minimal, repeatable procedure for working with these saves:
+A minimal, repeatable procedure consistent with the evidence above:
 
-1. **Locate and back up the whole save folder.** Search `%APPDATA%` for the folder containing `save_slot_data`; do not assume a fixed GUID. Back up every file under the corresponding `justcause4` directory, not just the main save.
-2. **Confirm the container layout**: check that `file size - 48` equals the value at offset `0x28`. If it does not, stop — the file is not in the expected format.
-3. **Prefer whole-file operations.** Because the first 4 header bytes are not a standard checksum and are not cross-referenced, byte-for-byte copies do not need header recomputation.
-4. **For collectibles**, modify only the 6 state bytes of an entry and leave the 6 ID bytes untouched.
-5. **Do not append to `binarystates`.** Added records are discarded and may reset the file.
-6. **Do not wholesale-replace `discovery`** if map progress matters. Expect map/model corruption if you do.
-7. **Do not hand-append location IDs** to `discovery`; the game validates them and rejects the result.
-8. **Test one change at a time**, then load the save and verify:
+1. **Locate the save directory.** Search `%APPDATA%` for the folder containing `save_slot_data`; do not assume a fixed GUID.
+2. **Back up everything.** Copy every file under the corresponding `justcause4` directory, not just the main save.
+3. **Validate the container.** Confirm that `file size - 48` equals the value at offset `0x28`. Stop if it does not.
+4. **Prefer whole-file operations.** The first 4 header bytes are not a standard checksum and are not cross-referenced, so byte-for-byte copies do not need header recomputation.
+5. **For collectibles,** modify only the 6 state bytes of an entry and leave the 6 ID bytes untouched.
+6. **Do not append to `binarystates`.** Added records are discarded and may reset the file.
+7. **Do not wholesale-replace `discovery`** if map progress matters. Expect map/model corruption if you do.
+8. **Do not hand-append location IDs** to `discovery`; the game validates them and rejects the result.
+9. **Test one change at a time,** then load the save and verify:
    - the save is not reset,
    - the map still renders correctly,
    - the intended unlock is actually present.
-9. **For memory editing**, attach only when needed, expect anti-debug behavior, and perform vehicle-health scans while the player is inside a vehicle.
+10. **For memory editing,** attach only when needed, expect anti-debug behavior, and perform vehicle-health scans while the player is inside a vehicle.
 
 ---
 
-## 9. Negative results worth recording
+## 11. Negative results worth recording
 
-These were tested and did **not** work, so they are worth not repeating:
+These were tested and did **not** work:
 
-- Treating the first 4 header bytes as CRC32/CRC32C/Adler32/FNV/xxHash/Murmur/MD5.
-- Looking for another file that references the header value.
-- Appending records to `binarystates` to unlock content.
-- Copying `retooler_data` or `supply_data` alone to unlock grappler mods or supply drops.
-- Replacing `discovery` wholesale while expecting the player's map to survive.
-- Manually appending location IDs to `discovery`.
-- Searching for the vehicle-health signature while the player is on foot.
-- Assuming a static pointer to the vehicle object exists at a fixed address.
+- **Verified failure:** treating the first 4 header bytes as CRC32, CRC32C, Adler32, FNV, xxHash, MurmurHash, or MD5.
+- **Verified failure:** looking for another file that references the header value.
+- **Verified failure:** appending records to `binarystates` to unlock content; the game discarded them and could reset the file.
+- **Verified failure:** copying `retooler_data` or `supply_data` alone to unlock grappler mods or supply drops.
+- **Verified failure:** replacing `discovery` wholesale while expecting the player's map to survive.
+- **Verified failure:** manually appending location IDs to `discovery`.
+- **Verified failure:** searching for the vehicle-health signature while the player is on foot.
+- **Unverified:** whether any static pointer to the vehicle object exists at a fixed address; none was found.
 
 ---
 
-## 10. Open questions
+## 12. Open questions
 
-- What is the actual algorithm behind the first 4 header bytes, if any?
+These remain unverified:
+
+- What is the algorithm or purpose of the first 4 header bytes, if any?
+- What width/encoding does the length value at `0x28` use?
 - What validation does `discovery` perform on location IDs, and can a valid merged set be constructed?
-- Is there a stable pointer chain to the vehicle object that survives vehicle changes?
-- Which additional sections are version-specific between the 1911 build and later releases?
+- Is there a stable pointer chain to the vehicle object across vehicle changes?
+- Which sections and offsets differ between the 1911 build and retail or later releases?
+- Which exact game builds are compatible with the October 2019 WeMod trainer?
 
 ---
 
-## 11. Summary
+## 13. Claim matrix
 
-| Topic | Result |
-| --- | --- |
-| Test subject | 1911 non-Steam release (pirated/cracked); retail paths differ |
-| Save location | `%APPDATA%\.1911\<GUID>\justcause4`; GUID varies, locate via `save_slot_data` |
-| Container | 48-byte header + payload; payload length at `0x28` |
-| Header checksum | Not a standard algorithm; not cross-referenced; no recompute needed for copies |
-| `binarystates` | 13-byte world-state records; appending is discarded |
-| `retooler_data` | Active grappler config; copying does not unlock |
-| `supply_data` | Supply drop state; copying does not unlock |
-| `collectibles` | 604 × 12 bytes; state and ID separable |
-| `discovery` | 70-byte header + `uint64` count + 4-byte IDs; unlock dependency and main blocker |
-| Grappler unlock | Works while preserving player progress |
-| Vehicle/weapon unlock + map progress | Cannot both be preserved with current method |
-| WeMod trainer | October 2019 build, matches the 1911 game build only |
-| CE | Triggers anti-debug; vehicle health code rewritten `4D` → `0F` |
-| Vehicle health | 16-bit at vehicle + `0x3AC`, max at + `0x3AA`; no static pointer found |
+| # | Claim | Status |
+| --- | --- | --- |
+| 1 | Test subject is the 1911 non-Steam release, not retail | Verified |
+| 2 | Retail/Steam save paths differ | Verified (scope), exact path unverified |
+| 3 | Saves are not in `Documents` or Steam `userdata` | Verified |
+| 4 | Observed path is `%APPDATA%\.1911\<GUID>\justcause4` | Verified |
+| 5 | `<GUID>` varies and must not be hard-coded | Verified |
+| 6 | Locate the save via the folder containing `save_slot_data` | Verified |
+| 7 | Header is 48 bytes; payload follows | Verified |
+| 8 | Value at `0x28` equals `file size - 48` | Verified |
+| 9 | Width/encoding of the `0x28` length value | Unverified |
+| 10 | First 4 header bytes match CRC32/CRC32C/Adler32/FNV/xxHash/Murmur/MD5 | Verified negative |
+| 11 | Header value is not referenced by other save files | Verified |
+| 12 | Whole-file copies need no header recomputation | Verified |
+| 13 | Actual meaning of the first 4 header bytes | Unverified |
+| 14 | `binarystates` records are 13 bytes: `u32` key, `u32`, `bool`, `u32` tag | Verified |
+| 15 | `binarystates` is world state, not an unlock table | Verified |
+| 16 | Appending `binarystates` records is discarded and can reset the file | Verified |
+| 17 | `retooler_data` is the active grappler configuration | Verified |
+| 18 | Copying `retooler_data` alone does not unlock grappler mods | Verified |
+| 19 | `supply_data` is supply drop state | Verified |
+| 20 | Copying `supply_data` alone does not unlock supply drops | Verified |
+| 21 | `collectibles` has 604 entries of 12 bytes each | Verified |
+| 22 | Collectible entry = 6-byte state + 6-byte ID | Verified |
+| 23 | Collectible state can be edited while preserving IDs | Verified |
+| 24 | `discovery` = 70-byte header + `uint64` count + 4-byte location IDs | Verified |
+| 25 | Vehicle/weapon unlocks depend on `discovery` | Verified |
+| 26 | Whole-section `discovery` replacement deletes own discoveries and causes map/model errors | Verified |
+| 27 | Manually appended location IDs are rejected | Verified |
+| 28 | Grappler unlock can preserve player progress | Verified |
+| 29 | Vehicle/weapon unlock + map progress cannot both be preserved with the current method | Verified |
+| 30 | WeMod October 2019 trainer works with the 1911 build | Verified |
+| 31 | Mismatched game build causes trainer features to fail | Verified (observed) |
+| 32 | CE attach triggers anti-debug behavior | Verified |
+| 33 | Vehicle health code changes `4D` → `0F` after CE attach | Verified |
+| 34 | Vehicle health signature exists only while inside a vehicle | Verified |
+| 35 | Vehicle health is a 16-bit word at vehicle object + `0x3AC` | Verified |
+| 36 | Maximum vehicle health is at vehicle object + `0x3AA` | Verified |
+| 37 | Vehicle health address changes with the vehicle | Verified |
+| 38 | Stable static pointer to the vehicle object | Unverified / not found |
+| 39 | Offset validity across all vehicles and builds | Unverified |
+| 40 | Applicability to retail or later builds | Unverified |
 
 ---
 
