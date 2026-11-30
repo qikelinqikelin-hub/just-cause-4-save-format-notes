@@ -6,25 +6,30 @@ This document records **conclusions, file structure, and a reproducible method**
 
 > **Scope and safety**
 > - Single-player, offline use only.
-> - These notes apply to the **1911 build** of Just Cause 4. Other builds may use different layouts, offsets, or anti-cheat behavior.
+> - **Test subject:** the **1911 non-Steam release** (a pirated/cracked build). This is not a retail copy. Legitimate Steam or storefront versions use different save paths and were not tested here.
+> - These notes apply to this specific build. Other builds may use different layouts, offsets, or anti-cheat behavior.
 > - Always back up the entire save directory before modifying anything. Save files can be reset by the game when it considers them invalid.
 
 ---
 
 ## 1. Where the save files actually live
 
-The 1911 build does **not** store saves in the usual places:
+The 1911 non-Steam release does **not** store saves in the usual places:
 
 - Not in `Documents`
 - Not in Steam `userdata`
 
-The actual path is:
+The observed pattern is:
 
 ```text
 %APPDATA%\.1911\<GUID>\justcause4
 ```
 
-Each installation/save profile sits under its own GUID directory. The `justcause4` folder contains the save files used by this build.
+**This path is not fixed.** `<GUID>` can differ from machine to machine, so the example above must not be hard-coded.
+
+To locate the save reliably, search under `%APPDATA%` for the folder containing **`save_slot_data`** and use the corresponding `justcause4` save directory. The `justcause4` folder is the one that holds the save files used by this build.
+
+Retail installations use a different save location and are outside the scope of these notes.
 
 ---
 
@@ -44,7 +49,7 @@ So the total file size is always:
 file size = 48 + value stored at offset 0x28
 ```
 
-The length field is a reliable way to validate that a file is intact and to separate the header from the payload when parsing.
+The length field is a reliable sanity check for the header/payload split and makes truncation detectable.
 
 ### The first 4 bytes of the header are not a standard checksum
 
@@ -56,7 +61,7 @@ The first 4 bytes of the header were tested against common checksum/hash algorit
 - FNV family
 - xxHash
 - MurmurHash
-- MD5 (and truncations of it)
+- MD5
 
 None of them matched. The value is also **not referenced by any other save file** in the directory.
 
@@ -73,7 +78,7 @@ The payload is split into several logical sections. Their roles are not obvious 
 - Fixed record size: **13 bytes**
 - Record layout:
   - `u32` key
-  - `u32` value/state
+  - `u32` (role not identified)
   - `bool` flag
   - `u32` tag
 - Purpose: per-object world state, **not** a global unlock table.
@@ -95,7 +100,7 @@ The payload is split into several logical sections. Their roles are not obvious 
 - Each entry:
   - First 6 bytes: state
   - Last 6 bytes: collectible ID
-- Because state and ID are separate, collectible flags can be changed **without replacing IDs**. This preserves the player's existing collectible identity while altering completion state.
+- Because state and ID are separate, collectible flags can be changed **without replacing IDs**. This keeps the original IDs while altering completion state.
 
 ### `discovery` — map discovery and unlock dependency
 
@@ -173,7 +178,7 @@ So the offset is known, but not yet usable as a general-purpose, vehicle-indepen
 
 A minimal, repeatable procedure for working with these saves:
 
-1. **Back up the whole save folder** under `%APPDATA%\.1911\<GUID>\justcause4`, including every file, not just the main save.
+1. **Locate and back up the whole save folder.** Search `%APPDATA%` for the folder containing `save_slot_data`; do not assume a fixed GUID. Back up every file under the corresponding `justcause4` directory, not just the main save.
 2. **Confirm the container layout**: check that `file size - 48` equals the value at offset `0x28`. If it does not, stop — the file is not in the expected format.
 3. **Prefer whole-file operations.** Because the first 4 header bytes are not a standard checksum and are not cross-referenced, byte-for-byte copies do not need header recomputation.
 4. **For collectibles**, modify only the 6 state bytes of an entry and leave the 6 ID bytes untouched.
@@ -216,7 +221,8 @@ These were tested and did **not** work, so they are worth not repeating:
 
 | Topic | Result |
 | --- | --- |
-| Save location | `%APPDATA%\.1911\<GUID>\justcause4` |
+| Test subject | 1911 non-Steam release (pirated/cracked); retail paths differ |
+| Save location | `%APPDATA%\.1911\<GUID>\justcause4`; GUID varies, locate via `save_slot_data` |
 | Container | 48-byte header + payload; payload length at `0x28` |
 | Header checksum | Not a standard algorithm; not cross-referenced; no recompute needed for copies |
 | `binarystates` | 13-byte world-state records; appending is discarded |
